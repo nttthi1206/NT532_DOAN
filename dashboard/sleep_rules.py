@@ -122,48 +122,51 @@ def calculate_stress_level(heart_rates, spo2_levels):
     return round(stress_score)
   
 # phân tích Điểm vận động từ MPU6050 (Actigraphy Score)
+def _score_single_window(df_window):
+    """Tính điểm vận động cho 1 cửa sổ ngắn (~1 phút / 30 mẫu)."""
+    magnitudes = np.sqrt(
+        df_window["accel_x"] ** 2
+        + df_window["accel_y"] ** 2
+        + df_window["accel_z"] ** 2
+    )
+    deltas = np.abs(np.diff(magnitudes))
+    THRESHOLD = 1.0
+
+    movement_spikes = np.sum(deltas > THRESHOLD)
+    movement_energy = np.sum(deltas[deltas > THRESHOLD] ** 2)
+
+    if movement_spikes <= 2:
+        return 0
+    elif movement_spikes <= 5 and movement_energy < 5.0:
+        return 2
+    else:
+        return max(3, min(10, int(movement_energy * 0.2)))
+
+
 def calculate_movement_score(df_xyz):
     """
-    Đầu vào: DataFrame chứa 3 cột 'accel_x', 'accel_y', 'accel_z' của MPU6050 trong 1 phút.
-    Đầu ra: Điểm vận động (0-10) và Nhãn trạng thái.
+    Tính điểm vận động trung bình (0-10) và nhãn trạng thái.
+    Tự động chia nhỏ theo từng cửa sổ 30 mẫu (~1 phút) nếu dữ liệu dài nhiều phút/giờ.
     """
     if df_xyz.empty or len(df_xyz) < 5:
         return 0, "Không đủ dữ liệu"
 
-    # Bước 1: Tính gia tốc tổng hợp để loại bỏ góc nghiêng tĩnh (trọng lực)
-    magnitudes = np.sqrt(
-        df_xyz['accel_x']**2 + 
-        df_xyz['accel_y']**2 + 
-        df_xyz['accel_z']**2
-    )
-    
-    # Bước 2: Lấy đạo hàm (tính sự chênh lệch) giữa các điểm thời gian liên tiếp
-    # Cơ thể nằm im -> delta xấp xỉ 0.
-    deltas = np.abs(np.diff(magnitudes))
-    
-    # Ngưỡng lọc nhiễu nhịp thở và rung động môi trường (Có thể tinh chỉnh thực tế)
-    THRESHOLD = 1.0
-    
-    # Đếm số lần cử động vượt ngưỡng
-    movement_spikes = np.sum(deltas > THRESHOLD)
-    # Tính tổng bình phương gia tốc của các cử động đó (Năng lượng vận động)
-    movement_energy = np.sum(deltas[deltas > THRESHOLD]**2)
-
-    # Bước 3: Đánh giá trạng thái
-    if movement_spikes == 0:
-        return 0, "Ngủ im lìm"
-        
-    elif 1 <= movement_spikes <= 3 and movement_energy < 5.0:
-        # Cử động rời rạc, năng lượng thấp -> Chuyển động vô thức khi ngủ sâu/REM
-        return 2, "Chuyển động vô thức"
-        
+    window_size = 30  # 30 mẫu * 2s = 1 phút
+    if len(df_xyz) <= window_size + 10:
+        avg_score = _score_single_window(df_xyz)
     else:
-        # Cử động liên tục hoặc năng lượng rất lớn -> Đang trằn trọc/Thức
-        # Quy đổi thành thang điểm 10
-        score = min(10, int(movement_energy * 0.2))
-        # Nếu đã có cử động mạnh, bét nhất cũng phải tính 3 điểm
-        score = max(3, score) 
-        return score, "Trằn trọc / Thức"
+        window_scores = [
+            _score_single_window(df_xyz.iloc[i : i + window_size])
+            for i in range(0, len(df_xyz) - 4, window_size)
+        ]
+        avg_score = round(float(np.mean(window_scores))) if window_scores else 0
+
+    if avg_score == 0:
+        return 0, "Ngủ yên"
+    elif avg_score <= 5:
+        return avg_score, "Chuyển động vô thức"
+    else:
+        return avg_score, "Trằn trọc / Thức"
 
 # Ví dụ cách bạn gọi hàm này với data từ SQLite (đã query vào DataFrame df_sensor_1min):
 # score, status = calculate_movement_score(df_sensor_1min[['accel_x', 'accel_y', 'accel_z']])
