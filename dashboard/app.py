@@ -239,7 +239,7 @@ rf_model, scaler = load_ai_models()
 
 
 # ================= 3. HÀM XỬ LÝ DỮ LIỆU & BÁO CÁO =================
-def get_data(limit=100):
+def get_data(limit=15000):
     try:
         conn = sqlite3.connect(DB_NAME)
         df = pd.read_sql_query(
@@ -248,6 +248,10 @@ def get_data(limit=100):
         conn.close()
         if not df.empty:
             df = df.iloc[::-1].reset_index(drop=True)
+            df["timestamp"] = pd.to_datetime(df["timestamp"])
+            session_start = st.session_state.get("session_start_ts")
+            if session_start is not None:
+                df = df[df["timestamp"] >= session_start].reset_index(drop=True)
         return df
     except Exception:
         return pd.DataFrame()
@@ -349,9 +353,24 @@ def save_df_to_sqlite(df_sim):
 
 
 def build_report_from_dataframe(
-    df_night, sleep_duration=7.5, api_key="", report_label=None
+    df_night, sleep_duration=6.5, api_key="", report_label=None, is_auto_wakeup=False
 ):
     """Tính toán chỉ số từ DataFrame, dự đoán điểm bằng Random Forest và phân tích bằng Gemini LLM."""
+    
+    df_night = df_night.copy()
+    if "timestamp" in df_night.columns and not df_night.empty:
+        df_night["timestamp"] = pd.to_datetime(df_night["timestamp"])
+        t_end = df_night["timestamp"].max()
+        t_window_start = t_end - pd.Timedelta(hours=float(sleep_duration))
+        df_night = df_night[
+            (df_night["timestamp"] >= t_window_start) & (df_night["timestamp"] <= t_end)
+        ].reset_index(drop=True)
+
+    # Loại bỏ 20 mẫu cuối (~40 giây) chứa dao động lúc thức dậy để không kéo điểm vận động lên 10/10
+    if is_auto_wakeup and len(df_night) > 30:
+        df_night = df_night.iloc[:-20].reset_index(drop=True)
+        
+    
     avg_temp = (
         float(df_night["temperature"].mean())
         if "temperature" in df_night.columns
@@ -451,7 +470,7 @@ def render_detailed_report(rep, key_prefix="rep"):
     st.caption(
         f"🕒 Thời điểm phân tích: **{rep.get('analyzed_at', 'Vừa xong')}**  |  "
         f"📌 Nguồn dữ liệu: **{rep.get('scenario_note', 'SQLite Database')}**  |  "
-        f"⏳ Thời lượng ngủ: **{rep.get('sleep_duration', 7.5):.1f} giờ**"
+        f"⏳ Thời lượng ngủ: **{rep.get('sleep_duration', 6.5):.1f} giờ**"
     )
 
     # Khối Điểm số tổng quát + Nút phân tích lại
@@ -487,7 +506,7 @@ def render_detailed_report(rep, key_prefix="rep"):
                     "temp": rep["temp"],
                     "hum": rep["hum"],
                     "lux": rep["lux"],
-                    "sleep_duration": rep.get("sleep_duration", 7.5),
+                    "sleep_duration": rep.get("sleep_duration", 6.5),
                 }
                 rep["llm_analysis"] = analyze_sleep_with_gemini(
                     metrics=metrics_retry,
@@ -601,6 +620,8 @@ if "realtime_llm_report" not in st.session_state:
     st.session_state.realtime_llm_report = None
 if "last_wake_report_db_id" not in st.session_state:
     st.session_state.last_wake_report_db_id = None
+if "session_start_ts" not in st.session_state:
+    st.session_state.session_start_ts = pd.Timestamp.now()
 
 
 # ================= 5. THANH BÊN TRÁI (SIDEBAR GỌN GÀNG) =================
@@ -672,6 +693,13 @@ with st.sidebar:
         value=st.session_state.auto_wake_detect,
         help="Khi phòng sáng (> 50 lux) và có cử động mạnh (>= 5/10), tự động lưu 1 bản báo cáo tổng kết vào Tab 2.",
     )
+    if st.button("🔄 Bắt đầu phiên ngủ mới", use_container_width=True):
+        st.session_state.session_start_ts = pd.Timestamp.now()
+        st.session_state.last_wake_report_db_id = None
+        st.session_state.last_auto_analyzed_db_id = None
+        st.session_state.realtime_llm_report = None
+        st.toast("✅ Đã đặt mốc phiên ngủ mới! Dữ liệu cũ trước thời điểm này sẽ không gộp vào báo cáo.")
+        st.rerun()
 
     st.markdown("---")
     st.caption(
@@ -700,7 +728,7 @@ tab_realtime, tab_analysis, tab_simulator = st.tabs(
 with tab_realtime:
     @st.fragment(run_every="2s")
     def show_realtime_content():
-        df = get_data(limit=100)
+        df = get_data(limit=15000).tail(100).reset_index(drop=True)
 
         if df.empty or len(df) < 5:
             st.info(
@@ -758,7 +786,7 @@ with tab_realtime:
                     {
                         "Heart Rate": current_hr,
                         "Physical Activity Level": mov_score,
-                        "Sleep Duration": 7.5,
+                        "Sleep Duration": 6.5,
                         "Stress Level": stress_score,
                     }
                 ]
@@ -800,7 +828,7 @@ with tab_realtime:
 
         # --- KHỐI 2: THÔNG SỐ CẢM BIẾN (TÁCH 2 NHÓM RỘNG RÃI, KHÔNG BỊ CẮT CHỮ) ---
         with st.container(border=True):
-            st.markdown("##### 🫀 Chỉ số Sinh lý & Cử động (MAX30102 & MPU6050)")
+            st.markdown("##### 🫀 Chỉ số Sinh lý & Cử động (MAX30100 & MPU6050)")
             b1, b2, b3, b4 = st.columns(4)
             b1.metric("❤️ Nhịp tim", f"{current_hr:.1f} BPM")
             b2.metric("🩸 SpO2", f"{current_spo2}%")
@@ -817,11 +845,11 @@ with tab_realtime:
         # --- KHỐI 3: BIỂU ĐỒ THỜI GIAN THỰC ---
         col_chart1, col_chart2 = st.columns(2)
         with col_chart1:
-            st.subheader("❤️ Biểu đồ Nhịp tim & SpO2")
+            st.subheader("Biểu đồ Nhịp tim & SpO2")
             render_clean_chart(df, ["heart_rate", "spo2"])
 
         with col_chart2:
-            st.subheader("🏃 Gia tốc (Chuyển động cơ thể)")
+            st.subheader("Gia tốc (Chuyển động cơ thể)")
             render_clean_chart(df, ["accel_x", "accel_y", "accel_z"])
 
         # --- KHỐI 4: XỬ LÝ TỰ ĐỘNG PHÂN TÍCH GEMINI & PHÁT HIỆN THỨC DẬY ---
@@ -834,12 +862,13 @@ with tab_realtime:
             and mov_score >= 5
             and st.session_state.last_wake_report_db_id != latest_id
         ):
-            df_full = get_data(limit=1000)
+            df_full = get_data(limit=15000)
             report_data = build_report_from_dataframe(
                 df_night=df_full if not df_full.empty else df,
-                sleep_duration=7.5,
+                sleep_duration=6.5,
                 api_key=st.session_state.gemini_api_key,
                 report_label="Tự động chốt khi phát hiện thức dậy (ESP32)",
+                is_auto_wakeup=True,
             )
             report_name = f"Báo cáo #{st.session_state.report_counter} (Tự động khi thức dậy)"
             st.session_state.reports[report_name] = report_data
@@ -865,10 +894,10 @@ with tab_realtime:
                 or elapsed >= st.session_state.auto_gemini_interval_sec
             )
         ):
-            with st.spinner("🤖 Đang tự động cập nhật nhận xét từ Gemini AI..."):
+            with st.spinner("Đang tự động cập nhật nhận xét từ Gemini AI..."):
                 auto_rep = build_report_from_dataframe(
                     df_night=df,
-                    sleep_duration=7.5,
+                    sleep_duration=6.5,
                     api_key=st.session_state.gemini_api_key,
                     report_label="Phân tích Tự động Real-time (100 mẫu gần nhất)",
                 )
@@ -883,13 +912,13 @@ with tab_realtime:
         with st.container(border=True):
             c_title, c_action = st.columns([3.5, 1.5])
             with c_title:
-                st.markdown("##### 🤖 Tóm tắt Nhận xét Tự động từ Gemini AI")
+                st.markdown("##### Tóm tắt Nhận xét Tự động từ Gemini AI")
             with c_action:
-                if st.button("⚡ Cập nhật ngay", use_container_width=True):
+                if st.button(" Cập nhật ngay", use_container_width=True):
                     with st.spinner("Đang phân tích dữ liệu hiện tại với Gemini AI..."):
                         manual_rep = build_report_from_dataframe(
                             df_night=df,
-                            sleep_duration=7.5,
+                            sleep_duration=6.5,
                             api_key=st.session_state.gemini_api_key,
                             report_label="Cập nhật trực tiếp từ màn hình Real-time",
                         )
@@ -910,9 +939,9 @@ with tab_realtime:
                     ),
                 )
                 st.caption(
-                    f"🕒 Cập nhật lúc: **{rt_rep.get('analyzed_at', '')}**  |  "
-                    f"⏱️ Làm mới tự động sau: **{next_in} giây** (khi có dữ liệu ESP32 mới)  |  "
-                    f"👉 *Xem bản phân tích đầy đủ ở Tab **'🧠 2. Phân tích & Lời khuyên'***"
+                    f" Cập nhật lúc: **{rt_rep.get('analyzed_at', '')}**  |  "
+                    f" Làm mới tự động sau: **{next_in} giây** (khi có dữ liệu ESP32 mới)  |  "
+                    f"👉 *Xem bản phân tích đầy đủ ở Tab **' 2. Phân tích & Lời khuyên'***"
                 )
                 st.write(rt_llm.get("overall_assessment", ""))
             else:
@@ -940,17 +969,17 @@ with tab_analysis:
                 "Thời lượng ngủ (giờ):",
                 min_value=1.0,
                 max_value=14.0,
-                value=7.5,
+                value=6.5,
                 step=0.5,
             )
         with col_create:
             st.write("")  # Căn dòng
             if st.button(
-                "📊 Tạo Báo cáo Tổng kết Mới",
+                " Tạo Báo cáo Tổng kết Mới",
                 type="primary",
                 use_container_width=True,
             ):
-                df_night = get_data(limit=1000)
+                df_night = get_data(limit=15000)
                 if not df_night.empty:
                     with st.spinner(
                         "Đang tổng hợp dữ liệu cả đêm và gọi Gemini AI phân tích..."
@@ -974,8 +1003,8 @@ with tab_analysis:
     if not report_keys:
         st.info(
             "📭 **Hiện chưa có bản báo cáo chi tiết nào.**\n\n"
-            "- Bạn có thể bấm nút **'📊 Tạo Báo cáo Tổng kết Mới'** ở ngay phía trên (nếu đã có dữ liệu trong Database).\n"
-            "- Hoặc chuyển sang tab **'🧪 3. Giả lập Thiết bị (Test Demo)'** để chạy thử một kịch bản mẫu!"
+            "- Bạn có thể bấm nút **' Tạo Báo cáo Tổng kết Mới'** ở ngay phía trên (nếu đã có dữ liệu trong Database).\n"
+            "- Hoặc chuyển sang tab **' 3. Giả lập Thiết bị (Test Demo)'** để chạy thử một kịch bản mẫu!"
         )
     else:
         # Đảm bảo selected_report_name hợp lệ
@@ -987,14 +1016,14 @@ with tab_analysis:
         col_select, col_del = st.columns([3.5, 1.5])
         with col_select:
             chosen_rep_name = st.selectbox(
-                "📂 Chọn bản báo cáo để xem chi tiết:",
+                " Chọn bản báo cáo để xem chi tiết:",
                 options=report_keys,
                 index=report_keys.index(st.session_state.selected_report_name),
             )
             st.session_state.selected_report_name = chosen_rep_name
         with col_del:
             st.write("")
-            if st.button("🗑️ Xóa báo cáo này", use_container_width=True):
+            if st.button("Xóa báo cáo này", use_container_width=True):
                 del st.session_state.reports[chosen_rep_name]
                 remaining = list(st.session_state.reports.keys())
                 st.session_state.selected_report_name = (
@@ -1022,8 +1051,8 @@ with tab_simulator:
         sim_mode = st.radio(
             "Chọn phương thức giả lập:",
             [
-                "📋 Chọn từ 4 Kịch bản Giấc ngủ Mẫu",
-                "🎛️ Tự điều chỉnh từng thông số cảm biến ",
+                "Chọn từ 4 Kịch bản Giấc ngủ Mẫu",
+                "Tự điều chỉnh từng thông số cảm biến ",
             ],
             horizontal=True,
         )
@@ -1036,7 +1065,7 @@ with tab_simulator:
                 list(PRESET_SCENARIOS.keys()),
             )
             sc = PRESET_SCENARIOS[selected_scenario_name]
-            st.info(f"📝 **Mô tả kịch bản:** {sc['description']}")
+            st.info(f" **Mô tả kịch bản:** {sc['description']}")
 
             sim_hr = sc["heart_rate"]
             sim_spo2 = sc["spo2"]
@@ -1143,6 +1172,7 @@ with tab_simulator:
             )
             if write_to_db:
                 save_df_to_sqlite(df_sim)
+                st.session_state.session_start_ts = pd.to_datetime(df_sim["timestamp"]).min()
 
             report_data = build_report_from_dataframe(
                 df_night=df_sim,
