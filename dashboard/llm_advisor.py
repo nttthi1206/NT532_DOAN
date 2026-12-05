@@ -19,7 +19,7 @@ ENV_PATH = os.path.join(BASE_DIR, ".env")
 
 # Các kịch bản giả lập mẫu để demo nhanh trên Dashboard
 PRESET_SCENARIOS = {
-    "🌟 Kịch bản 1: Giấc ngủ sâu lý tưởng": {
+    "Kịch bản 1: Giấc ngủ sâu lý tưởng": {
         "description": "Phòng mát mẻ, tối hoàn toàn, nhịp tim ổn định, SpO2 cao và hầu như không trằn trọc.",
         "heart_rate": 64.0,
         "spo2": 98.0,
@@ -30,7 +30,7 @@ PRESET_SCENARIOS = {
         "movement_intensity": "low",  # Ngủ im lìm
         "hr_variability": 5.5,        # HRV tốt -> Stress thấp
     },
-    "🔥 Kịch bản 2: Ngủ trằn trọc do phòng nóng & sáng": {
+    "Kịch bản 2: Ngủ trằn trọc do phòng nóng & sáng": {
         "description": "Nhiệt độ phòng cao (30.5°C), độ ẩm cao (78%) và đèn ngủ sáng (85 lux) khiến cơ thể trằn trọc.",
         "heart_rate": 82.0,
         "spo2": 96.5,
@@ -41,7 +41,7 @@ PRESET_SCENARIOS = {
         "movement_intensity": "high",  # Trằn trọc nhiều
         "hr_variability": 3.0,
     },
-    "😰 Kịch bản 3: Stress cao & Nhịp tim nhanh (Dùng Caffeine/Thức khuya)": {
+    "Kịch bản 3: Stress cao & Nhịp tim nhanh (Dùng Caffeine/Thức khuya)": {
         "description": "Môi trường phòng ổn nhưng nhịp tim khi ngủ cao (92 BPM) và biến thiên nhịp tim thấp (Stress cao).",
         "heart_rate": 92.0,
         "spo2": 97.0,
@@ -52,7 +52,7 @@ PRESET_SCENARIOS = {
         "movement_intensity": "medium",
         "hr_variability": 1.2,        # HRV rất thấp -> Stress cao
     },
-    "⚠️ Kịch bản 4: Nghi ngờ ngáy / Ngưng thở khi ngủ (SpO2 sụt giảm)": {
+    "Kịch bản 4: Nghi ngờ ngáy / Ngưng thở khi ngủ (SpO2 sụt giảm)": {
         "description": "SpO2 trung bình giảm xuống 91.5%, nhịp tim dao động mạnh kèm các đợt giật mình chuyển động.",
         "heart_rate": 86.0,
         "spo2": 91.5,
@@ -78,11 +78,7 @@ PRESET_SCENARIOS = {
 
 
 def load_api_key_from_env():
-    """Đọc GEMINI_API_KEY từ biến môi trường hoặc file .env ở thư mục gốc."""
-    key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if key:
-        return key
-
+    """Đọc GEMINI_API_KEY từ file .env ở thư mục gốc (ưu tiên), sau đó mới tới biến môi trường."""
     if os.path.exists(ENV_PATH):
         try:
             with open(ENV_PATH, "r", encoding="utf-8") as f:
@@ -92,11 +88,13 @@ def load_api_key_from_env():
                         continue
                     k, v = line.split("=", 1)
                     if k.strip() == "GEMINI_API_KEY":
-                        return v.strip().strip('"').strip("'")
+                        val = v.strip().strip('"').strip("'")
+                        if val:
+                            return val
         except Exception:
             pass
-    return ""
 
+    return os.environ.get("GEMINI_API_KEY", "").strip()
 
 def generate_simulated_night_df(
     heart_rate=70.0,
@@ -356,7 +354,7 @@ def build_fallback_analysis(metrics, rule_tips):
     }
 
 
-def analyze_sleep_with_gemini(metrics, rule_tips=None, api_key=None, model_name="gemini-2.5-flash"):
+def analyze_sleep_with_gemini(metrics, rule_tips=None, api_key=None, model_name="gemini-3.5-flash-lite"):
     """Gửi dữ liệu giấc ngủ lên Google Gemini API để phân tích chuyên sâu & cá nhân hóa.
 
     Tham số:
@@ -381,20 +379,20 @@ def analyze_sleep_with_gemini(metrics, rule_tips=None, api_key=None, model_name=
     hr_zero_pct = metrics.get("hr_zero_ratio", 0.0) * 100.0
     signal_note = (
         f"🚨 CẢNH BÁO NGHIÊM TRỌNG: MẤT TÍN HIỆU NHỊP TIM LIÊN TỤC (HR = 0 BPM, chiếm {hr_zero_pct:.0f}% số mẫu). "
-        "KHÔNG được đánh giá đây là giấc ngủ bình thường; phải ưu tiên cảnh báo kiểm tra ngay tình trạng người dùng (nguy cơ ngừng mạch/ngừng tim) và kiểm tra cảm biến MAX30100/MAX30102 có bị tuột hay không."
+        "KHÔNG được đánh giá đây là giấc ngủ bình thường; phải ưu tiên cảnh báo kiểm tra ngay tình trạng người dùng (nguy cơ ngừng mạch/ngừng tim) và kiểm tra cảm biến MAX30100 có bị tuột hay không."
         if signal_lost
         else f"Ổn định (tỷ lệ mẫu nhiễu HR=0: {hr_zero_pct:.0f}%)."
     )
 
-    prompt = f"""Bạn là một Chuyên gia Y học Giấc ngủ và Kỹ sư AIoT. Hãy phân tích dữ liệu giấc ngủ thu thập từ hệ thống cảm biến (MAX30102, MPU6050, DHT22, BH1750) và mô hình Machine Learning dưới đây để tư vấn cho người dùng bằng tiếng Việt dễ hiểu, khoa học và cá nhân hóa.
+    prompt = f"""Bạn là một Chuyên gia Y học Giấc ngủ và Kỹ sư AIoT. Hãy phân tích dữ liệu giấc ngủ thu thập từ hệ thống cảm biến (MAX30100, MPU6050, DHT22, BH1750) và mô hình Machine Learning dưới đây để tư vấn cho người dùng bằng tiếng Việt dễ hiểu, khoa học và cá nhân hóa.
 
 DỮ LIỆU GIẤC NGỦ TỔNG HỢP:
 - Trạng thái tín hiệu cảm biến sinh học: {signal_note}
 - Điểm chất lượng giấc ngủ (AI Random Forest dự đoán): {metrics['score']:.1f} / 100
 - Xếp loại: {metrics['rating']}
 - Thời lượng ngủ ước tính: {metrics.get('sleep_duration', 6.0):.1f} giờ
-- Nhịp tim trung bình (MAX30102): {metrics['hr']:.1f} BPM
-- Nồng độ Oxy trong máu SpO2 trung bình (MAX30102): {metrics['spo2']:.1f} %
+- Nhịp tim trung bình (MAX30100): {metrics['hr']:.1f} BPM
+- Nồng độ Oxy trong máu SpO2 trung bình (MAX30100): {metrics['spo2']:.1f} %
 - Mức độ căng thẳng / Stress Level (tính từ HRV & SpO2): {metrics['stress']} / 10
 - Điểm vận động cơ thể (MPU6050 Actigraphy): {metrics['mov_score']} / 10 (Trạng thái: {metrics['mov_status']})
 - Nhiệt độ phòng ngủ trung bình (DHT22): {metrics['temp']:.1f} °C
@@ -431,19 +429,22 @@ Hãy trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc trong mar
             or_m = model_name if "/" in model_name else f"google/{model_name}"
             candidate_models.append(or_m)
         for backup_m in [
-            "google/gemini-2.5-flash",
-            "google/gemini-2.0-flash-001",
-            "google/gemini-2.0-flash-lite-001",
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "nvidia/nemotron-3.5-lightning:free",
         ]:
             if backup_m not in candidate_models:
                 candidate_models.append(backup_m)
     else:
-        candidate_models = [model_name]
-        for backup_m in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]:
+        candidate_models = []
+        if model_name:
+            clean_m = model_name.split("/")[-1].replace(":free", "")
+            candidate_models.append(clean_m)
+        for backup_m in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
             if backup_m not in candidate_models:
                 candidate_models.append(backup_m)
 
-    last_error = None
+    last_error = []
     for current_model in candidate_models:
         if is_openrouter:
             url = "https://openrouter.ai/api/v1/chat/completions"
@@ -460,7 +461,7 @@ Hãy trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc trong mar
                 "X-Title": "Sleep AIoT Monitor",
             }
         else:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent?key={resolved_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent"
             payload_dict = {
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {
@@ -468,7 +469,7 @@ Hãy trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc trong mar
                     "responseMimeType": "application/json",
                 },
             }
-            headers = {"Content-Type": "application/json"}
+            headers = {"Content-Type": "application/json", "x-goog-api-key": resolved_key,}
 
         payload_bytes = json.dumps(payload_dict).encode("utf-8")
         req = urllib.request.Request(
@@ -522,13 +523,15 @@ Hãy trả về DUY NHẤT một chuỗi JSON hợp lệ (không bọc trong mar
                 err_msg = err_json.get("error", {}).get("message", err_body)
             except Exception:
                 err_msg = str(e)
-            last_error = f"HTTP {e.code} ({current_model}): {err_msg}"
+            last_error.append(f"HTTP {e.code} ({current_model}): {err_msg}") 
             # Nếu lỗi 400/401/403 do API key không hợp lệ thì dừng luôn không thử model khác
-            if e.code in (400, 401, 403) and ("API key" in err_msg or "auth" in err_msg.lower() or "key" in err_msg.lower()):
+            if e.code in (401, 403) or (
+                e.code == 400 and ("api key" in err_msg.lower() or "key" in err_msg.lower())
+            ):
                 break
         except Exception as e:
-            last_error = f"{current_model}: {str(e)}"
-
+            last_error.append(f"{current_model}: {str(e)}")
+           
     fallback = build_fallback_analysis(metrics, rule_tips)
     fallback["error_detail"] = f"Không gọi được Gemini API ({last_error}). Đã chuyển sang chế độ phân tích dự phòng."
     return fallback
