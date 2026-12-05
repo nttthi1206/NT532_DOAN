@@ -63,6 +63,17 @@ PRESET_SCENARIOS = {
         "movement_intensity": "high",
         "hr_variability": 2.0,
     },
+    "🚨 Kịch bản 5: Mất tín hiệu nhịp tim / Cảnh báo khẩn cấp (HR = 0)": {
+        "description": "Nhịp tim và SpO2 đột ngột tụt về 0 liên tục trong khi cơ thể nằm im (mô phỏng mất mạch khẩn cấp hoặc tuột cảm biến MAX30100).",
+        "heart_rate": 0.0,
+        "spo2": 0.0,
+        "temperature": 25.5,
+        "humidity": 58.0,
+        "light_lux": 3.0,
+        "sleep_duration": 6.5,
+        "movement_intensity": "low",
+        "hr_variability": 0.0,
+    },
 }
 
 
@@ -103,19 +114,33 @@ def generate_simulated_night_df(
         for i in range(num_points)
     ]
 
-    # Sinh nhịp tim có độ lệch chuẩn tương ứng với hr_variability
-    hr_series = np.clip(
-        rng.normal(loc=heart_rate, scale=max(0.8, hr_variability), size=num_points),
-        45.0,
-        150.0,
-    ).round(1)
+    # Sinh nhịp tim & SpO2: hỗ trợ kịch bản mất tín hiệu / nhịp tim tụt về 0
+    if heart_rate <= 0:
+        normal_len = max(10, num_points // 3)
+        zero_len = num_points - normal_len
+        hr_normal = np.clip(
+            rng.normal(loc=68.0, scale=2.0, size=normal_len), 50.0, 100.0
+        ).round(1)
+        hr_series = np.concatenate([hr_normal, np.zeros(zero_len, dtype=float)])
 
-    # Sinh SpO2
-    spo2_series = np.clip(
-        rng.normal(loc=spo2, scale=0.8, size=num_points),
-        82.0,
-        100.0,
-    ).round(0).astype(int)
+        spo2_normal = np.clip(
+            rng.normal(loc=97.0, scale=0.6, size=normal_len), 90.0, 100.0
+        ).round(0).astype(int)
+        spo2_series = np.concatenate([spo2_normal, np.zeros(zero_len, dtype=int)])
+    else:
+        # Sinh nhịp tim có độ lệch chuẩn tương ứng với hr_variability
+        hr_series = np.clip(
+            rng.normal(loc=heart_rate, scale=max(0.8, hr_variability), size=num_points),
+            45.0,
+            150.0,
+        ).round(1)
+
+        # Sinh SpO2
+        spo2_series = np.clip(
+            rng.normal(loc=spo2, scale=0.8, size=num_points),
+            82.0,
+            100.0,
+        ).round(0).astype(int)
 
     # Sinh nhiệt độ, độ ẩm, ánh sáng có dao động nhỏ tự nhiên
     temp_series = np.clip(
@@ -178,6 +203,49 @@ def build_fallback_analysis(metrics, rule_tips):
     hum = metrics["hum"]
     lux = metrics["lux"]
     duration = metrics.get("sleep_duration", 6.0)
+    signal_lost = metrics.get("signal_lost", False) or hr <= 0
+    hr_zero_pct = metrics.get("hr_zero_ratio", 0.0) * 100.0
+
+    if signal_lost:
+        overall = (
+            f"🚨 **CẢNH BÁO KHẨN CẤP:** Hệ thống ghi nhận **mất tín hiệu nhịp tim liên tục (0 BPM)** "
+            f"(chiếm {hr_zero_pct:.0f}% tổng số mẫu gần đây) trong khi cơ thể ở trạng thái '{mov_status}'. "
+            f"Không thể chấm điểm giấc ngủ bình thường. Vui lòng **kiểm tra ngay lập tức** tình trạng thực tế của người dùng "
+            f"và kiểm tra xem cảm biến MAX30100/MAX30102 có bị tuột khỏi ngón tay hay không."
+        )
+        return {
+            "source": "rule_fallback",
+            "overall_assessment": overall,
+            "key_factors": [
+                {
+                    "factor": "Mất tín hiệu Nhịp tim & SpO2 (MAX30100/MAX30102)",
+                    "impact": "Tiêu cực",
+                    "analysis": (
+                        f"Nhịp tim tụt về 0 BPM và SpO2 về 0% liên tục ({hr_zero_pct:.0f}% số mẫu). "
+                        "Trên cảm biến quang học PPG, tình trạng này có thể do 2 nguyên nhân: "
+                        "(1) Tuột ngón tay khỏi cảm biến khi xoay người, hoặc (2) Sự cố ngừng mạch/tim ngừng đập khẩn cấp."
+                    ),
+                },
+                {
+                    "factor": "Trạng thái Vận động (MPU6050)",
+                    "impact": "Cần chú ý",
+                    "analysis": (
+                        f"Điểm vận động là {mov_score}/10 ({mov_status}). Khi mất tín hiệu nhịp tim đi kèm "
+                        "trạng thái nằm bất động kéo dài, mức độ ưu tiên kiểm tra trực tiếp là tối cao."
+                    ),
+                },
+            ],
+            "environment_recommendations": [
+                "Kiểm tra ngay vị trí gắn cảm biến MAX30100/MAX30102 trên đầu ngón tay và dây kết nối I2C với ESP32.",
+                "Đảm bảo cảm biến được cố định chắc chắn nhưng không quá chặt làm cản trở tuần hoàn máu đầu ngón tay.",
+            ],
+            "habit_recommendations": [
+                "KHẨN CẤP: Gọi hoặc kiểm tra trực tiếp nhịp thở và mạch của người dùng ngay lập tức nếu đang theo dõi người thật.",
+                "Nếu người dùng bất tỉnh hoặc không có mạch/nhịp thở, lập tức gọi cấp cứu (115) và thực hiện sơ cứu CPR.",
+                "Lưu ý: Hệ thống AIoT theo dõi giấc ngủ chỉ hỗ trợ cảnh báo sớm, không thay thế thiết bị theo dõi y tế chuyên dụng (ECG).",
+            ],
+            "error_detail": None,
+        }
 
     overall = (
         f"Giấc ngủ của bạn đạt **{score:.1f}/100 điểm** (Xếp loại: **{rating}**). "
@@ -307,9 +375,19 @@ def analyze_sleep_with_gemini(metrics, rule_tips=None, api_key=None, model_name=
         fallback["error_detail"] = "Chưa cung cấp GEMINI_API_KEY (Đang hiển thị bản phân tích từ Hệ chuyên gia dự phòng)."
         return fallback
 
+    signal_lost = metrics.get("signal_lost", False) or metrics["hr"] <= 0
+    hr_zero_pct = metrics.get("hr_zero_ratio", 0.0) * 100.0
+    signal_note = (
+        f"🚨 CẢNH BÁO NGHIÊM TRỌNG: MẤT TÍN HIỆU NHỊP TIM LIÊN TỤC (HR = 0 BPM, chiếm {hr_zero_pct:.0f}% số mẫu). "
+        "KHÔNG được đánh giá đây là giấc ngủ bình thường; phải ưu tiên cảnh báo kiểm tra ngay tình trạng người dùng (nguy cơ ngừng mạch/ngừng tim) và kiểm tra cảm biến MAX30100 có bị tuột hay không."
+        if signal_lost
+        else f"Ổn định (tỷ lệ mẫu nhiễu HR=0: {hr_zero_pct:.0f}%)."
+    )
+
     prompt = f"""Bạn là một Chuyên gia Y học Giấc ngủ và Kỹ sư AIoT. Hãy phân tích dữ liệu giấc ngủ thu thập từ hệ thống cảm biến (MAX30100, MPU6050, DHT22, BH1750) và mô hình Machine Learning dưới đây để tư vấn cho người dùng bằng tiếng Việt dễ hiểu, khoa học và cá nhân hóa.
 
 DỮ LIỆU GIẤC NGỦ TỔNG HỢP:
+- Trạng thái tín hiệu cảm biến sinh học: {signal_note}
 - Điểm chất lượng giấc ngủ (AI Random Forest dự đoán): {metrics['score']:.1f} / 100
 - Xếp loại: {metrics['rating']}
 - Thời lượng ngủ ước tính: {metrics.get('sleep_duration', 6.0):.1f} giờ

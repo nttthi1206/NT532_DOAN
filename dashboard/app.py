@@ -352,6 +352,95 @@ def save_df_to_sqlite(df_sim):
         return False
 
 
+def detect_vital_alert(df, lost_window=5, critical_window=3):
+    """Phát hiện mất tín hiệu nhịp tim liên tục hoặc chỉ số sinh hiệu nguy kịch.
+
+    Phân biệt giữa:
+      - 'emergency': HR <= 0 liên tục >= lost_window mẫu (~10 giây với chu kỳ 2s)
+      - 'critical': HR < 45 / > 130 hoặc SpO2 < 90 liên tục >= critical_window mẫu
+      - 'glitch': Nhiễu thoáng qua (1 đến lost_window-1 mẫu HR <= 0 ở cuối)
+      - 'normal': Tín hiệu sinh học ổn định
+    """
+    if df is None or df.empty or "heart_rate" not in df.columns:
+        return {
+            "level": "normal",
+            "zero_streak": 0,
+            "hr_zero_ratio": 0.0,
+            "message": "",
+        }
+
+    hr_vals = df["heart_rate"].fillna(0).astype(float).values
+    spo2_vals = (
+        df["spo2"].fillna(0).astype(float).values
+        if "spo2" in df.columns
+        else [97.0] * len(hr_vals)
+    )
+
+    hr_zero_ratio = float((hr_vals <= 0).mean())
+
+    # Đếm số mẫu liên tiếp ở cuối có HR <= 0 (hoặc < 30 không hợp lệ)
+    zero_streak = 0
+    for val in reversed(hr_vals):
+        if val <= 0:
+            zero_streak += 1
+        else:
+            break
+
+    if zero_streak >= lost_window:
+        sec_est = zero_streak * 2
+        return {
+            "level": "emergency",
+            "zero_streak": zero_streak,
+            "hr_zero_ratio": hr_zero_ratio,
+            "message": (
+                f"🚨 **CẢNH BÁO KHẨN CẤP: Mất tín hiệu nhịp tim (0 BPM liên tục {zero_streak} mẫu / ~{sec_est} giây)!** "
+                "Vui lòng kiểm tra ngay **cảm biến MAX30100/MAX30102** (tuột ngón tay) "
+                "**HOẶC tình trạng thực tế của người dùng** (nguy cơ ngừng mạch/bất thường nghiêm trọng)."
+            ),
+        }
+
+    # Kiểm tra sinh hiệu nguy kịch liên tục trên các mẫu có tín hiệu
+    if len(hr_vals) >= critical_window:
+        tail_hr = hr_vals[-critical_window:]
+        tail_spo2 = spo2_vals[-critical_window:]
+        issues = []
+        if all(0 < v < 45 for v in tail_hr):
+            issues.append(f"Nhịp tim quá chậm ({tail_hr[-1]:.0f} BPM)")
+        elif all(v > 130 for v in tail_hr):
+            issues.append(f"Nhịp tim quá nhanh ({tail_hr[-1]:.0f} BPM)")
+        if all(0 < v < 90 for v in tail_spo2):
+            issues.append(f"SpO2 tụt nguy hiểm ({tail_spo2[-1]:.0f}%)")
+        if issues:
+            return {
+                "level": "critical",
+                "zero_streak": zero_streak,
+                "hr_zero_ratio": hr_zero_ratio,
+                "message": (
+                    "🚨 **CẢNH BÁO SINH HIỆU NGUY KỊCH:** "
+                    + " | ".join(issues)
+                    + " — Cần kiểm tra người dùng ngay lập tức!"
+                ),
+            }
+
+    if zero_streak > 0:
+        return {
+            "level": "glitch",
+            "zero_streak": zero_streak,
+            "hr_zero_ratio": hr_zero_ratio,
+            "message": (
+                f"⚠️ Nhiễu cảm biến thoáng qua: mất tín hiệu nhịp tim {zero_streak}/{lost_window} mẫu gần nhất "
+                "(đang tạm giữ giá trị hợp lệ trước đó)."
+            ),
+        }
+
+    return {
+        "level": "normal",
+        "zero_streak": 0,
+        "hr_zero_ratio": hr_zero_ratio,
+        "message": "",
+    }
+
+
 def build_report_from_dataframe(
     df_night, sleep_duration=6.5, api_key="", report_label=None, is_auto_wakeup=False
 ):
@@ -387,11 +476,19 @@ def build_report_from_dataframe(
         else 0.0
     )
 
+    vital_alert = detect_vital_alert(df_night)
+    signal_lost = vital_alert["level"] == "emergency"
+
     valid_hr_series = df_night.loc[df_night["heart_rate"] > 40, "heart_rate"]
     valid_spo2_series = df_night.loc[df_night["spo2"] > 50, "spo2"]
 
-    avg_hr = float(valid_hr_series.mean()) if not valid_hr_series.empty else 72.0
-    avg_spo2 = float(valid_spo2_series.mean()) if not valid_spo2_series.empty else 97.0
+    if signal_lost or valid_hr_series.empty:
+        signal_lost = True
+        avg_hr = 0.0
+        avg_spo2 = 0.0 if (df_night["spo2"].tail(5) <= 50).all() or valid_spo2_series.empty else float(valid_spo2_series.mean())
+    else:
+        avg_hr = float(valid_hr_series.mean())
+        avg_spo2 = float(valid_spo2_series.mean()) if not valid_spo2_series.empty else 97.0
 
     stress_score = calculate_stress_level(
         df_night["heart_rate"].values, df_night["spo2"].values
@@ -400,7 +497,9 @@ def build_report_from_dataframe(
         df_night[["accel_x", "accel_y", "accel_z"]]
     )
 
-    if rf_model and scaler:
+    if signal_lost:
+        final_score = 0.0
+    elif rf_model and scaler:
         input_df = pd.DataFrame(
             [
                 {
@@ -432,6 +531,8 @@ def build_report_from_dataframe(
         "hum": avg_hum,
         "lux": avg_lux,
         "sleep_duration": sleep_duration,
+        "signal_lost": signal_lost,
+        "hr_zero_ratio": vital_alert["hr_zero_ratio"],
     }
 
     llm_analysis = analyze_sleep_with_gemini(
@@ -454,6 +555,9 @@ def build_report_from_dataframe(
         "mov_status": mov_status,
         "stress": stress_score,
         "sleep_duration": sleep_duration,
+        "signal_lost": signal_lost,
+        "hr_zero_ratio": vital_alert["hr_zero_ratio"],
+        "vital_alert": vital_alert,
         "llm_analysis": llm_analysis,
         "scenario_note": report_label,
         "analyzed_at": datetime.now().strftime("%H:%M:%S - %d/%m/%Y"),
@@ -476,7 +580,11 @@ def render_detailed_report(rep, key_prefix="rep"):
     # Khối Điểm số tổng quát + Nút phân tích lại
     col_score, col_retry = st.columns([3.5, 1.5])
     with col_score:
-        if score >= 80:
+        if rep.get("signal_lost") or rep.get("hr", 0) <= 0:
+            st.error(
+                f"🚨 **CẢNH BÁO KHẨN CẤP — {rating}** (Mất tín hiệu nhịp tim: 0 BPM)"
+            )
+        elif score >= 80:
             st.success(
                 f"🌟 **Chất lượng Giấc ngủ: {score:.1f} / 100 điểm** — Xếp loại: **{rating}**"
             )
@@ -507,6 +615,8 @@ def render_detailed_report(rep, key_prefix="rep"):
                     "hum": rep["hum"],
                     "lux": rep["lux"],
                     "sleep_duration": rep.get("sleep_duration", 6.5),
+                    "signal_lost": rep.get("signal_lost", False),
+                    "hr_zero_ratio": rep.get("hr_zero_ratio", 0.0),
                 }
                 rep["llm_analysis"] = analyze_sleep_with_gemini(
                     metrics=metrics_retry,
@@ -744,27 +854,38 @@ with tab_realtime:
             else len(df)
         )
 
-        # Lọc các mẫu = 0 khi chưa đặt ngón tay lên cảm biến MAX30102
+        # Kiểm tra mất tín hiệu nhịp tim liên tục hoặc sinh hiệu nguy kịch
+        vital_alert = detect_vital_alert(df, lost_window=5, critical_window=3)
+        is_signal_lost = vital_alert["level"] == "emergency"
+
+        # Lọc các mẫu = 0 thoáng qua (< 5 mẫu liên tiếp); nếu mất liên tục >= 5 mẫu thì KHÔNG tự điền 72 BPM
         valid_hr_df = df[df["heart_rate"] > 40]
-        current_hr = (
-            float(latest["heart_rate"])
-            if latest["heart_rate"] > 40
-            else (
-                float(valid_hr_df["heart_rate"].iloc[-1])
-                if not valid_hr_df.empty
-                else 72.0
+        if is_signal_lost:
+            current_hr = 0.0
+        else:
+            current_hr = (
+                float(latest["heart_rate"])
+                if latest["heart_rate"] > 40
+                else (
+                    float(valid_hr_df["heart_rate"].iloc[-1])
+                    if not valid_hr_df.empty
+                    else 0.0
+                )
             )
-        )
+
         valid_spo2_df = df[df["spo2"] > 50]
-        current_spo2 = (
-            int(latest["spo2"])
-            if latest["spo2"] > 50
-            else (
-                int(valid_spo2_df["spo2"].iloc[-1])
-                if not valid_spo2_df.empty
-                else 97
+        if is_signal_lost and (df["spo2"].tail(5) <= 50).all():
+            current_spo2 = 0
+        else:
+            current_spo2 = (
+                int(latest["spo2"])
+                if latest["spo2"] > 50
+                else (
+                    int(valid_spo2_df["spo2"].iloc[-1])
+                    if not valid_spo2_df.empty
+                    else 0
+                )
             )
-        )
 
         current_temp = float(latest.get("temperature", 25.0))
         current_hum = float(latest.get("humidity", 60.0))
@@ -778,9 +899,9 @@ with tab_realtime:
             df.tail(30)[["accel_x", "accel_y", "accel_z"]]
         )
 
-        # Dự đoán điểm tức thời bằng Random Forest
-        predicted_score = 70.0
-        if rf_model and scaler:
+        # Dự đoán điểm tức thời bằng Random Forest (không chấm điểm nếu mất tín hiệu nhịp tim)
+        predicted_score = 0.0 if (is_signal_lost or current_hr <= 0) else 70.0
+        if not is_signal_lost and current_hr > 0 and rf_model and scaler:
             input_df = pd.DataFrame(
                 [
                     {
@@ -794,10 +915,23 @@ with tab_realtime:
             input_scaled = scaler.transform(input_df)
             predicted_score = float(rf_model.predict(input_scaled)[0] * 10)
 
-        # --- KHỐI 1: BANNER TRẠNG THÁI HIỆN TẠI ---
+        # --- KHỐI 1: BANNER CẢNH BÁO KHẨN CẤP & TRẠNG THÁI HIỆN TẠI ---
+        if vital_alert["level"] in ("emergency", "critical"):
+            st.error(vital_alert["message"])
+        elif vital_alert["level"] == "glitch":
+            st.caption(vital_alert["message"])
+
         col_status, col_env_alert = st.columns([3, 2])
         with col_status:
-            if predicted_score >= 80:
+            if is_signal_lost or current_hr <= 0:
+                st.error(
+                    "🚨 **Trạng thái hiện tại: MẤT TÍN HIỆU NHỊP TIM (0 BPM)** — Không thể đánh giá giấc ngủ, cần kiểm tra ngay!"
+                )
+            elif vital_alert["level"] == "critical":
+                st.error(
+                    f"🚨 **Trạng thái hiện tại: SINH HIỆU BẤT THƯỜNG** — Điểm AI tức thời: **{predicted_score:.1f}/100**"
+                )
+            elif predicted_score >= 80:
                 st.success(
                     f"🟢 **Trạng thái hiện tại: NGỦ SÂU / THƯ GIÃN** — Điểm AI tức thời: **{predicted_score:.1f}/100**"
                 )
@@ -830,8 +964,14 @@ with tab_realtime:
         with st.container(border=True):
             st.markdown("##### 🫀 Chỉ số Sinh lý & Cử động (MAX30100 & MPU6050)")
             b1, b2, b3, b4 = st.columns(4)
-            b1.metric("❤️ Nhịp tim", f"{current_hr:.1f} BPM")
-            b2.metric("🩸 SpO2", f"{current_spo2}%")
+            if is_signal_lost or current_hr <= 0:
+                b1.metric("❤️ Nhịp tim", "0.0 BPM", "🚨 Mất tín hiệu", delta_color="inverse")
+            else:
+                b1.metric("❤️ Nhịp tim", f"{current_hr:.1f} BPM")
+            if current_spo2 <= 0:
+                b2.metric("🩸 SpO2", "0%", "🚨 Mất tín hiệu", delta_color="inverse")
+            else:
+                b2.metric("🩸 SpO2", f"{current_spo2}%")
             b3.metric("🧠 Mức Stress", f"{stress_score}/10")
             b4.metric("🏃 Vận động", mov_status, f"Điểm: {mov_score}/10", delta_color="off")
 
@@ -1051,8 +1191,8 @@ with tab_simulator:
         sim_mode = st.radio(
             "Chọn phương thức giả lập:",
             [
-                "Chọn từ 4 Kịch bản Giấc ngủ Mẫu",
-                "Tự điều chỉnh từng thông số cảm biến ",
+                "📋 Chọn từ 5 Kịch bản Giấc ngủ Mẫu (Khuyên dùng khi thuyết trình)",
+                "🎛️ Tự điều chỉnh từng thông số cảm biến (Custom Sliders)",
             ],
             horizontal=True,
         )
