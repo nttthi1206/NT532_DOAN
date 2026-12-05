@@ -20,7 +20,9 @@ def evaluate_sleep_quality(score, temp_c=None, hum_pct=None, hr_bpm=None):
     sách gợi ý).
   """
   # 1. Phân loại mức độ chất lượng giấc ngủ theo thang điểm 0 - 100
-  if score >= 80:
+  if hr_bpm is not None and hr_bpm <= 0:
+    rating = "Cảnh báo khẩn cấp (Mất tín hiệu nhịp tim)"
+  elif score >= 80:
     rating = "Tốt (Good)"
   elif score >= 60:
     rating = "Trung bình (Fair)"
@@ -56,7 +58,13 @@ def evaluate_sleep_quality(score, temp_c=None, hum_pct=None, hr_bpm=None):
 
   # 3. Quy tắc nhịp tim nghỉ ngơi khi ngủ (từ cảm biến MAX30102)
   if hr_bpm is not None:
-    if hr_bpm > 85:
+    if hr_bpm <= 0:
+      recommendations.append(
+          "KHẨN CẤP: Mất hoàn toàn tín hiệu nhịp tim (0 bpm). Cần kiểm tra ngay"
+          " cảm biến (có thể tuột ngón tay) và tình trạng sức khỏe thực tế của"
+          " người dùng."
+      )
+    elif hr_bpm > 85:
       recommendations.append(
           f"Nhịp tim khi ngủ ở mức cao ({int(hr_bpm)} bpm). Cần tránh sử dụng"
           " caffeine, thức uống có cồn hoặc vận động mạnh sát giờ ngủ."
